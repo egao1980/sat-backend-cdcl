@@ -3,8 +3,7 @@
   :description "sat-protocol backend: conflict-driven clause learning (watched literals, 1UIP learning, VSIDS, restarts, final-conflict cores, native incremental sessions)"
   :author "egao1980"
   :license "MIT"
-  ;; sat-protocol 0.3.0 resolves once it is published (sessions, L2b-2).
-  :depends-on ((:version "sat-protocol" "0.3.0"))
+  :depends-on ((:version "sat-protocol" "0.4.0"))
   :serial t
   :pathname "src"
   :components ((:file "package")
@@ -33,7 +32,9 @@
                (:file "performance-test")
                ;; 0.2.0 (L2b-2)
                (:file "session-test")
-               (:file "session-benchmark"))
+               (:file "session-benchmark")
+               ;; 0.3.0 (proofs)
+               (:file "proof-benchmark"))
   :perform (test-op (o c)
              (unless (symbol-call :sat-backend-cdcl/tests :run-with-cdcl)
                (error "tests failed for ~A" (component-name c)))))
