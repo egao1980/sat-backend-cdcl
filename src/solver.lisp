@@ -140,6 +140,7 @@
   (order nil)
   (phase nil)
   (learnt-hook nil)
+  (proof nil)                                       ; this call's proof sink (*PROOF-SINK*), or NIL
   (budget nil :type (or null (integer 0 *)))
   (budget-unit :decisions :type symbol)
   (want-core nil)
@@ -262,6 +263,8 @@ Returns S."
           (s-budget s) budget
           (s-want-core s) want-core
           (s-learnt-hook s) (cdcl-backend-learnt-hook backend)
+          ;; Read once per call (proof.lisp of sat-protocol); NIL: no logging.
+          (s-proof s) *proof-sink*
           (s-budget-unit s) (cdcl-backend-budget-unit backend)
           (s-phase-saving s) (cdcl-backend-phase-saving backend)
           (s-default-phase s) (cdcl-backend-default-phase backend)

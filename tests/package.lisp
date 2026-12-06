@@ -15,6 +15,10 @@
 ;;;; budgets, level-0 additions, cut-short calls, determinism, every
 ;;;; configuration against sat-backend-dpll), and session-benchmark reports
 ;;;; session against fresh solving on a 50-segment chain (soft: not gated).
+;;;;
+;;;; 0.3.0: proof-test checks the DRAT proofs (sat-protocol 0.4's checker;
+;;;; drat-trim too when it is found), and proof-benchmark reports the gate
+;;;; instances with and without a sink (soft).
 
 (defpackage #:sat-backend-cdcl/tests
   (:use #:cl #:rove #:sat-protocol #:sat-backend-cdcl)
