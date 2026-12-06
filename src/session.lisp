@@ -132,7 +132,9 @@ an end by a non-local exit marks the state dirty."
       (unwind-protect
            (multiple-value-prog1
                (cond ((s-refuted s)
-                      ;; UNSAT for good: at once, all statistics 0.
+                      ;; UNSAT for good: at once, all statistics 0. The
+                      ;; empty clause is RUP (search.lisp, PROOFS).
+                      (%log-empty s)
                       (values nil nil nil))
                      ((%search s)
                       (values t (%trail-literals s) nil))

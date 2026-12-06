@@ -159,6 +159,25 @@
 ;;;; through this method) and BACKEND-UNSAT-CORE keep sat-protocol's default
 ;;;; methods.
 ;;;;
+;;;; ------------------------------------------------------------------ proofs
+;;;; 0.3.0 (sat-protocol 0.4, its src/proof.lisp). BACKEND-FEATURES is
+;;;; (:PROOF). A call reads *PROOF-SINK* once (%BEGIN-CALL); when it is
+;;;; non-NIL the call logs DRAT lines to it:
+;;;;   - every learnt clause at 2, after minimisation (the literals the hook
+;;;;     gets, asserting literal first; a unit included): PROOF-ADD;
+;;;;   - every clause a reduction deletes: PROOF-DELETE (locked clauses, the
+;;;;     reasons of assigned literals, are never deleted, so the level-0
+;;;;     facts stay derivable by unit propagation);
+;;;;   - a level-0 conflict (at load, in the loop, or a session UNSAT for
+;;;;     good): the empty clause;
+;;;;   - an assumption false at its turn: the final conflict is computed as
+;;;;     for BACKEND-FINAL-CONFLICT, and the clause of the negated assumptions
+;;;;     of S (in the given order, each once) is added.
+;;;; Learnt clauses leave out level-0 literals and minimisation drops literals
+;;;; implied through reasons: both stay RUP. Logging changes nothing else: the
+;;;; same answers, hook calls and statistics as without a sink. Without one,
+;;;; the cost is one slot test per learnt clause and per reduction.
+;;;;
 ;;;; -------------------------------------------------------------- statistics
 ;;;; Per call, from 0 (keys in backend.lisp): :DECISIONS (4d), :PROPAGATIONS
 ;;;; (1 and 3), :CONFLICTS (1, the final level-0 conflict included),
@@ -516,9 +535,12 @@ LBD, then lower activity, then older (a lower id): a total order."
                                (let ((p (aref act a)) (q (aref act b)))
                                  (if (/= p q) (< p q) (< a b))))))))
           (k (floor count 2))
-          (empty (%fixvec 0)))
+          (empty (%fixvec 0))
+          (proof (s-proof s)))
       (dotimes (i k)
         (let ((id (aref worse i)))
+          (when proof
+            (proof-delete proof (map 'list #'%int (the %fixvec (svref clauses id)))))
           (setf (aref deleted id) 1
                 (svref clauses id) empty)))
       (incf (s-reductions s))
@@ -618,9 +640,14 @@ RESTART when due."
          (out (s-out s))
          (bt (%second-watch s size))
          (lbd (%lbd s size))
-         (hook (s-learnt-hook s)))
-    (when hook
-      (funcall hook (loop for i from 0 below size collect (%int (aref out i))) lbd))
+         (hook (s-learnt-hook s))
+         (proof (s-proof s)))
+    (when (or hook proof)
+      (let ((literals (loop for i from 0 below size collect (%int (aref out i)))))
+        (when proof
+          (proof-add proof literals))
+        (when hook
+          (funcall hook literals lbd))))
     (incf (s-learnt s))
     (incf (s-all-learnt s))
     (incf (s-lbd-total s) lbd)
@@ -679,6 +706,30 @@ IN-CORE: A, and the assumptions reached from (not A) through reasons."
           when (= 1 (aref in-core l))
             collect a
             and do (setf (aref in-core l) 0))))
+
+;;; ------------------------------------------------------------------ proofs
+
+(defun %log-empty (s)
+  "PROOFS: the input clauses alone are refuted; log the empty clause."
+  (declare (type %solver s))
+  (let ((proof (s-proof s)))
+    (when proof
+      (proof-add proof '()))))
+
+(defun %log-final (s)
+  "PROOFS: log the final conflict, the clause of the negated assumptions in S
+(IN-CORE, marked by %ANALYZE-FINAL), in the given order, each once. The marks
+stay for %CORE when a core is wanted; otherwise they are cleared here."
+  (declare (type %solver s))
+  (let ((in-core (s-in-core s)) (assumps (s-assumps s)) (clause '()))
+    (loop for i from 0 below (s-nassumps s)
+          for l = (aref assumps i)
+          when (= 1 (aref in-core l))
+            do (pushnew (- (%int l)) clause))
+    (unless (s-want-core s)
+      (loop for i from 0 below (s-nassumps s)
+            do (setf (aref in-core (aref assumps i)) 0)))
+    (proof-add (s-proof s) (nreverse clause))))
 
 ;;; ------------------------------------------------------ 4. decision point
 
@@ -765,8 +816,10 @@ level."
              (cond ((= value 1)
                     (%new-level s))
                    ((= value -1)
-                    (when (s-want-core s)
+                    (when (or (s-want-core s) (s-proof s))
                       (%analyze-final s a))
+                    (when (s-proof s)
+                      (%log-final s))
                     (return-from %decision-point :unsat))
                    (t
                     (%new-level s)
@@ -801,6 +854,7 @@ level."
                (:sat (return t))
                (:unsat (return nil))))
             ((zerop (s-dl s))
+             (%log-empty s)
              (return nil))
             (t
              (when (and (s-budget s) (eq (s-budget-unit s) :conflicts))
@@ -816,9 +870,12 @@ statistics are published however the call ends."
          (let ((clause-lists (cnf-clauses cnf)))
            (%setup s (cnf-variable-count cnf) (length clause-lists)
                    assumptions order phase budget want-core)
-           (if (and (%load s clause-lists) (%search s))
-               (values t (%trail-literals s) nil)
-               (values nil nil (and want-core (%core s assumptions)))))
+           (let ((loaded (%load s clause-lists)))
+             (unless loaded
+               (%log-empty s))
+             (if (and loaded (%search s))
+                 (values t (%trail-literals s) nil)
+                 (values nil nil (and want-core (%core s assumptions))))))
       (%publish s))))
 
 (defmethod backend-solve ((backend cdcl-backend) cnf &key assumptions order phase budget)

@@ -1,10 +1,9 @@
 (defsystem "sat-backend-cdcl"
-  :version "0.2.0"
-  :description "sat-protocol backend: conflict-driven clause learning (watched literals, 1UIP learning, VSIDS, restarts, final-conflict cores, native incremental sessions)"
+  :version "0.3.0"
+  :description "sat-protocol backend: conflict-driven clause learning (watched literals, 1UIP learning, VSIDS, restarts, final-conflict cores, native incremental sessions, DRAT proofs)"
   :author "egao1980"
   :license "MIT"
-  ;; sat-protocol 0.3.0 resolves once it is published (sessions, L2b-2).
-  :depends-on ((:version "sat-protocol" "0.3.0"))
+  :depends-on ((:version "sat-protocol" "0.4.0"))
   :serial t
   :pathname "src"
   :components ((:file "package")
@@ -21,6 +20,8 @@
 ;;; mid-sized instances and the calibration baseline.
 (defsystem "sat-backend-cdcl/tests"
   :depends-on ("sat-backend-cdcl" "sat-protocol/conformance" "sat-backend-dpll"
+               ;; the optional drat-trim cross-check runs it
+               "process-backend-uiop"
                (:version "rove" "0.11.1"))
   :pathname "tests"
   :serial t
@@ -33,7 +34,10 @@
                (:file "performance-test")
                ;; 0.2.0 (L2b-2)
                (:file "session-test")
-               (:file "session-benchmark"))
+               (:file "session-benchmark")
+               ;; 0.3.0 (proofs)
+               (:file "proof-test")
+               (:file "proof-benchmark"))
   :perform (test-op (o c)
              (unless (symbol-call :sat-backend-cdcl/tests :run-with-cdcl)
                (error "tests failed for ~A" (component-name c)))))

@@ -91,6 +91,11 @@ assumption-based final-conflict cores. See src/search.lisp."))
     (check-type budget-unit (member :decisions :conflicts))
     (check-type learnt-hook (or null function))))
 
+(defmethod backend-features ((backend cdcl-backend))
+  "0.3.0: DRAT proofs (search.lisp, PROOFS)."
+  (declare (ignore backend))
+  (list :proof))
+
 (defun %install-default-backend ()
   "Make a CDCL-BACKEND the default *SAT-BACKEND* when none is set."
   (unless *sat-backend*

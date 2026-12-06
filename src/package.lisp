@@ -10,6 +10,10 @@
 ;;;; -FINAL-CONFLICT and -CLOSE on one persistent solver per session.
 ;;;; BACKEND-SESSION-MINIMIZE keeps sat-protocol's default method, whose
 ;;;; session path runs the strategies through that solver.
+;;;;
+;;;; 0.3.0 (sat-protocol 0.4) logs DRAT proofs: BACKEND-FEATURES is (:PROOF),
+;;;; and every call writes its learnt clauses, deletions and final clause to
+;;;; *PROOF-SINK* (search.lisp, PROOFS).
 
 (defpackage #:sat-backend-cdcl
   (:use #:cl #:sat-protocol)
