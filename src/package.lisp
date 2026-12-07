@@ -33,6 +33,7 @@
    #:cdcl-backend-reduce-increment
    #:cdcl-backend-budget-unit
    #:cdcl-backend-learnt-hook
+   #:cdcl-backend-trace-hook            ; 0.4.0
    #:cdcl-backend-statistics))
 
 (in-package #:sat-backend-cdcl)

@@ -140,6 +140,8 @@
   (order nil)
   (phase nil)
   (learnt-hook nil)
+  (trace nil)                                       ; the backend's TRACE-HOOK (0.4.0), or NIL
+  (reported 0 :type fixnum)                         ; trail entries already traced
   (proof nil)                                       ; this call's proof sink (*PROOF-SINK*), or NIL
   (budget nil :type (or null (integer 0 *)))
   (budget-unit :decisions :type symbol)
@@ -263,6 +265,8 @@ Returns S."
           (s-budget s) budget
           (s-want-core s) want-core
           (s-learnt-hook s) (cdcl-backend-learnt-hook backend)
+          (s-trace s) (cdcl-backend-trace-hook backend)
+          (s-reported s) 0
           ;; Read once per call (proof.lisp of sat-protocol); NIL: no logging.
           (s-proof s) *proof-sink*
           (s-budget-unit s) (cdcl-backend-budget-unit backend)
@@ -479,6 +483,7 @@ to the heap; the SAT-check scan goes back to where it stood at TARGET."
                  (when (and (= 1 (aref in-input v)) (minusp (aref index v)))
                    (%heap-insert s v))))
       (setf (s-trail-size s) start
+            (s-reported s) (min (s-reported s) start)
             (s-qhead s) start
             (s-scan s) (aref (s-scan-at s) target)
             (s-dl s) target))))
@@ -490,6 +495,34 @@ literals of a SAT answer)."
   (let ((trail (s-trail s)))
     (loop for i from 0 below (s-trail-size s)
           collect (%int (aref trail i)))))
+
+;;; ----------------------------------------------------------------- trace
+;;; 0.4.0: search.lisp, TRACE. Every call site tests (S-TRACE S) first, so a
+;;; backend without a TRACE-HOOK pays one slot test per event site.
+
+(defvar *traced-solver* nil
+  "The %SOLVER whose event the trace hook is handling (for white-box tests).")
+
+(defun %trace (s event &rest args)
+  (declare (type %solver s))
+  (let ((*traced-solver* s))
+    (apply (the function (s-trace s)) event args)))
+
+(defun %clause-literals (s id)
+  "A fresh list of clause ID's integer literals."
+  (declare (type %solver s) (type fixnum id))
+  (map 'list #'%int (the %fixvec (svref (s-clauses s) id))))
+
+(defun %trace-trail (s)
+  "Trace the trail entries not traced yet: (:PROPAGATE literal reason level)
+for each implied one (decisions and assumptions are traced where they are made)."
+  (declare (type %solver s))
+  (let ((trail (s-trail s)) (reason (s-reason s)) (level (s-level s)))
+    (loop for i from (s-reported s) below (s-trail-size s)
+          do (let* ((l (aref trail i)) (v (ash l -1)) (r (aref reason v)))
+               (when (>= r 0)
+                 (%trace s :propagate (%int l) (%clause-literals s r) (aref level v)))))
+    (setf (s-reported s) (s-trail-size s))))
 
 ;;; ------------------------------------------------------------------- load
 
@@ -527,6 +560,7 @@ else T."
                            (aref buffer size) l)
                      (incf size))))
                (when (zerop size)
+                 (when (s-trace s) (%trace s :conflict '() 0))
                  (incf (s-conflicts s))
                  (return-from %load nil))
                (let ((c (subseq buffer 0 size)))
@@ -557,7 +591,10 @@ else T."
             do (let ((l (aref c 0)))
                  (case (aref lval l)
                    (1)
-                   (-1 (incf (s-conflicts s))
+                   (-1 (when (s-trace s)
+                         (%trace-trail s)
+                         (%trace s :conflict (list (%int l)) 0))
+                    (incf (s-conflicts s))
                     (return-from %load nil))
                    (t (%assign s l id)
                     (incf (s-propagations s))))))

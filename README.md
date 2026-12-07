@@ -9,11 +9,12 @@ A [sat-protocol](https://github.com/egao1980/sat-protocol) backend: conflict-dri
 - LBD-based learnt-clause reduction;
 - assumption-based final-conflict cores for `backend-final-conflict`;
 - 0.2.0: native incremental sessions (sat-protocol 0.3), one persistent solver per session;
-- 0.3.0: DRAT proofs (sat-protocol 0.4): learnt clauses, deletions and the final clause go to the proof sink.
+- 0.3.0: DRAT proofs (sat-protocol 0.4): learnt clauses, deletions and the final clause go to the proof sink;
+- 0.4.0: a trace hook (`:trace-hook`) and a formal model of the search that the tests check traced runs against.
 
 Pure Lisp, no dependencies beyond sat-protocol (0.4.0 from version 0.3.0 on).
 
-**Status:** 0.1.0 (slice L2b-3 of Track L); 0.2.0 (slice L2b-2: native incremental sessions); **0.3.0** (DRAT proofs, [cl-stack#615](https://github.com/egao1980/cl-stack/issues/615)). Brief: [cl-stack/docs/capabilities/logic.md](https://github.com/egao1980/cl-stack/blob/main/docs/capabilities/logic.md#l2b-3--sat-backend-cdcl-010-planned-cl-stack370). Motivation: proving optimality on weighted sequence-labelling / chain selection problems, where chronological DPLL finds good models but cannot prove the optimum ([cl-stack#370](https://github.com/egao1980/cl-stack/issues/370)).
+**Status:** 0.1.0 (slice L2b-3 of Track L); 0.2.0 (slice L2b-2: native incremental sessions); 0.3.0 (DRAT proofs); **0.4.0** (a Quint model of the search, replayed on traced runs; both [cl-stack#615](https://github.com/egao1980/cl-stack/issues/615)). Brief: [cl-stack/docs/capabilities/logic.md](https://github.com/egao1980/cl-stack/blob/main/docs/capabilities/logic.md#l2b-3--sat-backend-cdcl-010-planned-cl-stack370). Motivation: proving optimality on weighted sequence-labelling / chain selection problems, where chronological DPLL finds good models but cannot prove the optimum ([cl-stack#370](https://github.com/egao1980/cl-stack/issues/370)).
 
 ## Use
 
@@ -45,6 +46,19 @@ Loading `sat-backend-cdcl` makes a `cdcl-backend` the default `sat-protocol:*sat
 ```
 
 Each call logs its learnt clauses (after minimisation), the clauses a reduction deletes, and its end: the empty clause when the clauses alone are refuted, else the clause of the negated final-conflict assumptions. Stateful sessions log through the same calls, so their cumulative records check too. Without a sink a call reads the sink once and tests it per learnt clause; the soft proof benchmark shows no measurable cost. The rules are in [src/search.lisp](src/search.lisp) (PROOFS).
+
+## Model (0.4.0)
+
+The search as a formal model, checked against the solver ([#6](https://github.com/egao1980/sat-backend-cdcl/issues/6), part of [cl-stack#615](https://github.com/egao1980/cl-stack/issues/615)).
+
+- `sat-backend-cdcl/spec`: one `defspec` ([spec-protocol](https://github.com/egao1980/spec-protocol)) in `tests/spec/cdcl-spec.lisp`: a CLOS class and a Quint module (golden text `tests/spec/cdcl.qnt`).
+- State: the input clauses, learnt clauses, the trail (literal, level, decision or reason clause), the conflict, and the learnt clause waiting for its backjump and assertion.
+- Actions: `decide`, `propagate`, `detect-conflict`, `analyse` (one 1UIP resolution step), `learn` (the 1UIP clause without level-0 literals, or a minimised subset that still follows from the input), `backjump`, `restart`, `forget`, `answer-sat`.
+- Invariants: every learnt clause follows from the input; the trail is consistent and its levels count its decisions; each propagated literal had a reason that was unit under the earlier trail; after a backjump the learnt clause is unit; SAT only when every input clause has a true literal (the solver answers with a partial trail, see search.lisp 4b); UNSAT only with a conflict at level 0 on an unsatisfiable input.
+- `:trace-hook` (a function of `(event &rest args)`, NIL by default) gets the search's events: `(:decide lit level)`, `(:assume lit level)`, `(:propagate lit reason level)`, `(:conflict clause level)`, `(:learn clause lbd)`, `(:backjump level)`, `(:restart)`, `(:forget clause)`, `(:answer :sat|:unsat)`. Without a hook each event site costs one slot test.
+- The tests replay traced runs on the model's class, event by event: each event must be an enabled action, and every invariant must hold after it. Random 3-SAT near the threshold and a pigeonhole run in all nine named configurations. At each decision the solver's own watch lists are checked too: every clause of two or more literals is watched on its literals 0 and 1, and a clause whose false watch has been propagated has a true literal.
+- Six traced runs are frozen as ITF in `tests/fixtures/traces/` (every action occurs, restarts and a reduction included). Each replays on the model (`clos-driver`), and on the solver: the same formula with the run's decisions forced through `:order` / `:phase` must give the same steps. With `quint` on `PATH` the tests also simulate the model and replay the simulations on its class. `(sat-backend-cdcl/tests::freeze-cdcl-spec)` rewrites the golden text and the frozen runs.
+- TLC, exhaustive (TLC 2.19 on `quint compile --target tlaplus` of `CdclTest`): 3 variables, the seven formulas of the instance (SAT and UNSAT, units, the empty clause, all eight width-3 clauses), at most 4 learnt clauses: 186,969 distinct states, depth 44, every invariant holds (7 s). A variant that backjumps to level 0 breaks `learned-unit-after-backjump` at once.
 
 ## Tests
 
