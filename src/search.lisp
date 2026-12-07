@@ -178,6 +178,22 @@
 ;;;; same answers, hook calls and statistics as without a sink. Without one,
 ;;;; the cost is one slot test per learnt clause and per reduction.
 ;;;;
+;;;; ------------------------------------------------------------------- trace
+;;;; 0.4.0. With a TRACE-HOOK, each call reports its search events to it, in
+;;;; order, as (funcall hook event . args) (integer literals, clauses as fresh
+;;;; lists):
+;;;;   (:propagate lit reason level)  each implied literal (load units, 1, 3)
+;;;;   (:decide lit level) (:assume lit level)   4d and 4a
+;;;;   (:conflict clause level)       a falsified clause (1; at load: the empty
+;;;;                                  clause or the unit whose literal is false)
+;;;;   (:learn clause lbd)            2, as the learnt hook gets it
+;;;;   (:backjump level)              3, before the asserting literal
+;;;;   (:forget clause) (:restart)    reduction and restart
+;;;;   (:answer :sat) (:answer :unsat)
+;;;; The hook must not modify the search. Tracing changes no answer, hook call or
+;;;; statistic. Without a hook each event site costs one slot test. tests/spec
+;;;; holds the model these events are checked against.
+;;;;
 ;;;; -------------------------------------------------------------- statistics
 ;;;; Per call, from 0 (keys in backend.lisp): :DECISIONS (4d), :PROPAGATIONS
 ;;;; (1 and 3), :CONFLICTS (1, the final level-0 conflict included),
@@ -541,6 +557,8 @@ LBD, then lower activity, then older (a lower id): a total order."
         (let ((id (aref worse i)))
           (when proof
             (proof-delete proof (map 'list #'%int (the %fixvec (svref clauses id)))))
+          (when (s-trace s)
+            (%trace s :forget (%clause-literals s id)))
           (setf (aref deleted id) 1
                 (svref clauses id) empty)))
       (incf (s-reductions s))
@@ -609,6 +627,7 @@ LBD, then lower activity, then older (a lower id): a total order."
 The next run starts: its Luby limit, an empty Glucose ring."
   (declare (type %solver s))
   (%cancel-until s 0)
+  (when (s-trace s) (%trace s :restart))
   (incf (s-restarts s))
   (let ((k (incf (s-run-k s))))
     (setf (s-run-learnt s) 0
@@ -642,12 +661,14 @@ RESTART when due."
          (lbd (%lbd s size))
          (hook (s-learnt-hook s))
          (proof (s-proof s)))
-    (when (or hook proof)
+    (when (or hook proof (s-trace s))
       (let ((literals (loop for i from 0 below size collect (%int (aref out i)))))
         (when proof
           (proof-add proof literals))
         (when hook
-          (funcall hook literals lbd))))
+          (funcall hook literals lbd))
+        (when (s-trace s)
+          (%trace s :learn literals lbd))))
     (incf (s-learnt s))
     (incf (s-all-learnt s))
     (incf (s-lbd-total s) lbd)
@@ -655,6 +676,7 @@ RESTART when due."
     (when (< bt (1- conflict-level))
       (incf (s-backjumps s)))
     (%cancel-until s bt)
+    (when (s-trace s) (%trace s :backjump bt))
     ;; A unit clause is a level-0 fact; a longer one joins the learnt
     ;; database, watched on OUT[0] and OUT[1], with one bump (MiniSat's
     ;; activity of a new learnt clause).
@@ -664,7 +686,8 @@ RESTART when due."
         (%push-learnt s id)
         (%bump-clause s id))
       (%assign s (aref out 0) id)
-      (incf (s-propagations s)))
+      (incf (s-propagations s))
+      (when (s-trace s) (%trace-trail s)))
     ;; L of REDUCTION: every learnt clause of the %SOLVER's calls (a session's
     ;; whole life; this call's in a one-shot call).
     (when (and (s-reduce-p s) (>= (s-all-learnt s) (s-next-reduce s)))
@@ -816,6 +839,7 @@ level."
              (cond ((= value 1)
                     (%new-level s))
                    ((= value -1)
+                    (when (s-trace s) (%trace s :answer :unsat))
                     (when (or (s-want-core s) (s-proof s))
                       (%analyze-final s a))
                     (when (s-proof s)
@@ -824,9 +848,13 @@ level."
                    (t
                     (%new-level s)
                     (%assign s a -1)
+                    (when (s-trace s)
+                      (setf (s-reported s) (s-trail-size s))
+                      (%trace s :assume (%int a) (s-dl s)))
                     (return-from %decision-point nil)))))
   ;; 4b
   (when (%all-input-true-p s)
+    (when (s-trace s) (%trace s :answer :sat))
     (return-from %decision-point :sat))
   ;; 4c
   (when (and (s-budget s) (eq (s-budget-unit s) :decisions))
@@ -840,6 +868,9 @@ level."
     (incf (s-decisions s))
     (%new-level s)
     (%assign s (if value (* 2 v) (1+ (* 2 v))) -1)
+    (when (s-trace s)
+      (setf (s-reported s) (s-trail-size s))
+      (%trace s :decide (if value v (- v)) (s-dl s)))
     nil))
 
 ;;; ------------------------------------------------------------- the loop
@@ -849,12 +880,17 @@ level."
   (declare (type %solver s))
   (loop
     (let ((confl (%propagate s)))
+      (when (s-trace s)
+        (%trace-trail s)
+        (when (>= confl 0)
+          (%trace s :conflict (%clause-literals s confl) (s-dl s))))
       (cond ((minusp confl)
              (case (%decision-point s)
                (:sat (return t))
                (:unsat (return nil))))
             ((zerop (s-dl s))
              (%log-empty s)
+             (when (s-trace s) (%trace s :answer :unsat))
              (return nil))
             (t
              (when (and (s-budget s) (eq (s-budget-unit s) :conflicts))
@@ -872,7 +908,8 @@ statistics are published however the call ends."
                    assumptions order phase budget want-core)
            (let ((loaded (%load s clause-lists)))
              (unless loaded
-               (%log-empty s))
+               (%log-empty s)
+               (when (s-trace s) (%trace s :answer :unsat)))
              (if (and loaded (%search s))
                  (values t (%trail-literals s) nil)
                  (values nil nil (and want-core (%core s assumptions))))))

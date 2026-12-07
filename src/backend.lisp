@@ -21,6 +21,8 @@
 ;;;;                        :conflicts: what :BUDGET counts
 ;;;;   :learnt-hook         (or null function), NIL: called with each learnt
 ;;;;                        clause (search.lisp, step 2)
+;;;;   :trace-hook          (or null function), NIL: called with each search
+;;;;                        event (search.lisp, TRACE; 0.4.0)
 ;;;;
 ;;;; CDCL-BACKEND-STATISTICS: NIL before the first call; afterwards a fresh
 ;;;; plist of the last BACKEND-SOLVE / BACKEND-FINAL-CONFLICT call on this
@@ -67,6 +69,8 @@
                 :documentation "What :BUDGET counts: :DECISIONS or :CONFLICTS.")
    (learnt-hook :initarg :learnt-hook :initform nil :reader cdcl-backend-learnt-hook
                 :documentation "NIL, or a function of (literals lbd) called per learnt clause.")
+   (trace-hook :initarg :trace-hook :initform nil :reader cdcl-backend-trace-hook
+               :documentation "NIL, or a function of (event &rest args) called per search event (0.4.0).")
    (statistics :initform nil :accessor cdcl-backend-statistics
                :documentation "Counters of the last call (see this file's header)."))
   (:documentation "Conflict-driven clause learning, MiniSat / Glucose style:
@@ -77,7 +81,7 @@ assumption-based final-conflict cores. See src/search.lisp."))
 (defmethod initialize-instance :after ((backend cdcl-backend) &key)
   (with-slots (restart-policy luby-unit restart-window restart-margin variable-decay
                clause-decay clause-minimization reduce-base reduce-increment budget-unit
-               learnt-hook)
+               learnt-hook trace-hook)
       backend
     (check-type restart-policy (member :luby :glucose nil))
     (check-type luby-unit (integer 1 *))
@@ -89,7 +93,8 @@ assumption-based final-conflict cores. See src/search.lisp."))
     (check-type reduce-base (or null (integer 1 *)))
     (check-type reduce-increment (integer 0 *))
     (check-type budget-unit (member :decisions :conflicts))
-    (check-type learnt-hook (or null function))))
+    (check-type learnt-hook (or null function))
+    (check-type trace-hook (or null function))))
 
 (defmethod backend-features ((backend cdcl-backend))
   "0.3.0: DRAT proofs (search.lisp, PROOFS)."
