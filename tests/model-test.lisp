@@ -40,24 +40,23 @@
 (defun clauses->set (clauses)
   (apply #'spec-protocol:make-set (mapcar #'ints->set clauses)))
 
-;;; --------------------------------------------------------- traced runs
+;;; The event -> model mapping, the frozen runs and their re-run are public
+;;; since 0.5.0: sat-backend-cdcl/model (src/model.lisp). Here: the watch
+;;; check (solver internals) on top.
 
 (defun traced-run (clauses nvars &key parameters order phase)
-  "Solve CLAUSES (over 1..NVARS) on a CDCL-BACKEND with PARAMETERS and a trace
-hook. Returns (values events sat watch-failures): EVENTS in order, each
-(event . args); WATCH-FAILURES the decisions at which the watch check failed."
-  (let* ((events '())
-         (watch-failures 0)
-         (backend (apply #'make-instance 'cdcl-backend
-                         :trace-hook (lambda (event &rest args)
-                                       (when (and (eq event :decide)
-                                                  (not (watches-ok-p sat-backend-cdcl::*traced-solver*)))
-                                         (incf watch-failures))
-                                       (push (cons event args) events))
-                         parameters))
-         (sat (nth-value 1 (backend-solve backend (clauses->cnf clauses nvars)
-                                          :order order :phase phase))))
-    (values (nreverse events) sat watch-failures)))
+  "MODEL:TRACED-RUN, checking the watches at every decision. Returns (values
+events sat watch-failures)."
+  (let ((watch-failures 0))
+    (multiple-value-bind (events sat)
+        (model:traced-run clauses nvars
+                          :parameters parameters :order order :phase phase
+                          :hook (lambda (event &rest args)
+                                  (declare (ignore args))
+                                  (when (and (eq event :decide)
+                                             (not (watches-ok-p sat-backend-cdcl::*traced-solver*)))
+                                    (incf watch-failures))))
+      (values events sat watch-failures))))
 
 (defun watches-ok-p (s)
   "The two-watched-literal invariant on solver S at a decision (the decision's
@@ -86,108 +85,13 @@ own literal is the one assignment not propagated yet)."
                                 (notany (lambda (w) (and (= -1 (aref lval w)) (gethash w processed)))
                                         (list (aref c 0) (aref c 1))))))))))
 
-;;; ------------------------------------------------------ events -> model
-
-(defun model-instance (clauses nvars)
-  (make-instance (spec-protocol::%class-name (cdcl-spec-module))
-                 :vars (ints->set (loop for v from 1 to nvars collect v))
-                 :formulas (spec-protocol:make-set (clauses->set clauses))
-                 :max-learned most-positive-fixnum))
-
-(defun apply-model (model action &rest args)
-  "Apply ACTION to MODEL; a disabled action or a broken invariant signals."
-  (let ((spec-protocol:*check-invariants* t))
-    (apply #'spec-protocol:apply-action model action args)))
-
-(defun model-var (model var)
-  (spec-protocol:spec-state-get model var))
-
-(defun events->steps (events)
-  "The model actions of EVENTS: a list of (action . args), args as the model
-takes them. ANALYSE steps are not listed (the model derives them)."
-  (loop for (event . args) in events
-        append (ecase event
-                 (:propagate (destructuring-bind (l reason level) args
-                               (declare (ignore level))
-                               `((sat-backend-cdcl/spec::propagate ,(ints->set reason) ,l))))
-                 (:decide `((sat-backend-cdcl/spec::decide ,(first args))))
-                 (:conflict `((sat-backend-cdcl/spec::detect-conflict ,(ints->set (first args)))))
-                 (:learn `((sat-backend-cdcl/spec::learn ,(ints->set (first args)))))
-                 (:backjump `((sat-backend-cdcl/spec::backjump)))
-                 (:restart `((sat-backend-cdcl/spec::restart)))
-                 (:forget `((sat-backend-cdcl/spec::forget ,(ints->set (first args)))))
-                 (:answer (if (eq (first args) :sat) `((sat-backend-cdcl/spec::answer-sat)) '())))))
-
-(defun replay-on-model (clauses nvars events)
-  "Replay EVENTS on a fresh model of CLAUSES. Returns (values model states),
-STATES the model after start and after each action as (action args . alist),
-for freezing. Signals on a disabled action or a broken invariant."
-  (let* ((model (model-instance clauses nvars))
-         (learnt-copies (make-hash-table :test #'equal))
-         (states '()))
-    (flet ((record (action args)
-             (push (list* action args (spec-protocol:spec-state-alist model)) states))
-           (run (action &rest args)
-             (apply #'apply-model model action args)))
-      (run 'sat-backend-cdcl/spec::start (clauses->set clauses))
-      (record "init" '())
-      (dolist (step (events->steps events))
-        (destructuring-bind (action . args) step
-          (case action
-            (sat-backend-cdcl/spec::learn
-             ;; the model's own 1UIP resolution first
-             (loop while (handler-case (progn (run 'sat-backend-cdcl/spec::analyse)
-                                              (record "analyse" '())
-                                              t)
-                           (spec-protocol:spec-action-disabled () nil)))
-             (incf (gethash (sort (copy-list (spec-protocol:set-elements (first args))) #'<)
-                            learnt-copies 0))
-             (run action (first args)))
-            (sat-backend-cdcl/spec::forget
-             ;; the model's clauses are a set: forget the last copy only
-             (let ((key (sort (copy-list (spec-protocol:set-elements (first args))) #'<)))
-               (when (zerop (decf (gethash key learnt-copies 0)))
-                 (run action (first args)))))
-            (t (apply #'run action args)))
-          (record (spec-protocol:mangle-name action) args)))
-      (values model (nreverse states)))))
-
-(defun check-traced-run (clauses nvars &rest keys)
-  "Run, replay on the model; T when every event was accepted and the answers agree."
+(defun solver-run-ok-p (clauses nvars &rest keys)
+  "Run, replay on the model; T when every event was accepted, the watches
+held and the answers agree."
   (multiple-value-bind (events sat watch-failures) (apply #'traced-run clauses nvars keys)
-    (let ((model (replay-on-model clauses nvars events)))
+    (let ((model (model:check-traced-run clauses nvars events)))
       (and (zerop watch-failures)
-           (eq (model-var model 'sat-backend-cdcl/spec::status) (if sat :sat :unsat))))))
-
-;;; -------------------------------------------------------- frozen runs
-
-(defun states->itf (states)
-  "An ITF trace of recorded model STATES (action args . alist)."
-  (make-instance
-   'spec-protocol.itf:itf-trace
-   :vars (mapcar #'car (cddr (first states)))
-   :states (loop for (action args . alist) in states
-                 for i from 0
-                 collect (let ((values (make-hash-table :test #'equal)))
-                           (loop for (name . value) in alist
-                                 do (setf (gethash (spec-protocol:mangle-name name) values) value))
-                           (setf (gethash "actionTaken" values) action
-                                 (gethash "nondetPicks" values)
-                                 (apply #'spec-protocol:rec
-                                        (loop for a in args
-                                              for k in (if (string= action "decide") '(:l) '(:c :l))
-                                              append (list k (cons :some a)))))
-                           (make-instance 'spec-protocol.itf:itf-state :index i :values values)))))
-
-(defparameter *frozen-runs*
-  ;; (name seed nvars nclauses parameters)
-  `(("default-sat" 11 6 22 ())
-    ("default-unsat" 3 5 26 ())
-    ("restarts" 7 6 27 (:luby-unit 1))
-    ("reductions" 34 8 36 (:luby-unit 1 :reduce-base 1 :reduce-increment 0))
-    ("basic-min" 19 6 27 (:clause-minimization :basic :restart-policy :glucose :restart-window 2))
-    ("stress" 23 7 31 ,*stress-parameters*))
-  "Frozen traced runs: random 3-SAT instances near the threshold.")
+           (eq (model:model-answer model) (if sat :sat :unsat))))))
 
 (defun frozen-run-instance (seed nvars nclauses)
   (random-3sat (make-rng seed) nvars nclauses))
@@ -198,42 +102,12 @@ for freezing. Signals on a disabled action or a broken invariant."
                                            :external-format :utf-8)
     (write-string (spec-backend-quint:emit-to-string (cdcl-spec-module)) out))
   (ensure-directories-exist (model-traces-directory))
-  (loop for (name seed nvars nclauses parameters) in *frozen-runs*
+  (loop for (name seed nvars nclauses parameters) in model:*frozen-runs*
         do (let* ((clauses (frozen-run-instance seed nvars nclauses))
                   (events (traced-run clauses nvars :parameters parameters)))
              (spec-protocol.itf:write-itf
-              (states->itf (nth-value 1 (replay-on-model clauses nvars events)))
-              (merge-pathnames (format nil "cdcl-~a.itf.json" name) (model-traces-directory))))))
-
-(defun trace-steps (trace)
-  "(action . picks) of every step of an ITF TRACE after the first, ANALYSE left out."
-  (loop for s in (rest (spec-protocol.itf:trace-states trace))
-        for action = (spec-protocol.itf:state-action-taken s)
-        unless (string= action "analyse")
-          collect (cons action (spec-protocol.itf:state-nondet-picks s))))
-
-(defun steps-equal (a b)
-  (and (= (length a) (length b))
-       (every (lambda (x y) (and (string= (car x) (car y)) (spec-protocol:spec-equal (cdr x) (cdr y))))
-              a b)))
-
-(defun rerun-frozen (trace clauses nvars parameters)
-  "Re-run the solver on CLAUSES (TRACE's formula, in the order it was given)
-with TRACE's decisions forced; the steps as TRACE-STEPS gives them."
-  (let* ((decisions (loop for (action . picks) in (trace-steps trace)
-                          when (string= action "decide") collect (cdr (assoc :l picks))))
-         (pending decisions)
-         (events (traced-run clauses nvars
-                             :parameters parameters
-                             :order (lambda (candidates)
-                                      (declare (ignore candidates))
-                                      (abs (first pending)))
-                             :phase (lambda (v)
-                                      (declare (ignore v))
-                                      (plusp (pop pending))))))
-    (multiple-value-bind (model states) (replay-on-model clauses nvars events)
-      (declare (ignore model))
-      (trace-steps (states->itf states)))))
+              (model:states->itf (nth-value 1 (model:replay-on-model clauses nvars events)))
+              (model:frozen-run-file name)))))
 
 ;;; ------------------------------------------------------------------ tests
 
@@ -250,35 +124,35 @@ with TRACE's decisions forced; the steps as TRACE-STEPS gives them."
              (ok (loop repeat 40
                        for nvars = (+ 4 (rng-int rng 4))
                        for clauses = (random-3sat rng nvars (round (* 4.3 nvars)))
-                       always (check-traced-run clauses nvars :parameters parameters))
+                       always (solver-run-ok-p clauses nvars :parameters parameters))
                  (format nil "~a: random 3-SAT" label))
              (multiple-value-bind (clauses n) (pigeonhole 4 3)
-               (ok (check-traced-run clauses n :parameters parameters)
+               (ok (solver-run-ok-p clauses n :parameters parameters)
                    (format nil "~a: pigeonhole 4/3" label))))))
 
 (deftest model-traced-edge-cases
-  (ok (check-traced-run '(()) 1) "the empty clause")
-  (ok (check-traced-run '((1) (-1)) 1) "contradicting units")
-  (ok (check-traced-run '((1) (-1 2) (-2 3)) 3) "units only, level 0")
-  (ok (check-traced-run '((1 -1) (2 3)) 3) "a tautology")
-  (ok (check-traced-run '() 2) "no clause"))
+  (ok (solver-run-ok-p '(()) 1) "the empty clause")
+  (ok (solver-run-ok-p '((1) (-1)) 1) "contradicting units")
+  (ok (solver-run-ok-p '((1) (-1 2) (-2 3)) 3) "units only, level 0")
+  (ok (solver-run-ok-p '((1 -1) (2 3)) 3) "a tautology")
+  (ok (solver-run-ok-p '() 2) "no clause"))
 
 (deftest model-broken-solver-is-caught
   ;; A hook that reports a decision of an assigned literal: the model refuses it.
   (let ((clauses '((1 2) (-1 3) (-2 -3))))
     (multiple-value-bind (events) (traced-run clauses 3)
       (let ((bad (append events (list '(:decide 1 9)))))
-        (ok (signals (replay-on-model clauses 3 bad) 'spec-protocol:spec-action-disabled))))
+        (ok (signals (model:replay-on-model clauses 3 bad) 'spec-protocol:spec-action-disabled))))
     (multiple-value-bind (events) (traced-run '((1 2 3) (1 2 -3) (1 -2) (-1 3) (-1 -3)) 3)
       (let ((bad (mapcar (lambda (e) (if (eq (first e) :learn) (list :learn '(1 2 3) 3) e)) events)))
-        (ok (signals (replay-on-model '((1 2 3) (1 2 -3) (1 -2) (-1 3) (-1 -3)) 3 bad)
+        (ok (signals (model:replay-on-model '((1 2 3) (1 2 -3) (1 -2) (-1 3) (-1 -3)) 3 bad)
                      'spec-protocol:spec-error)
             "a learnt clause that is not the 1UIP clause or a subset of it")))))
 
 (deftest model-frozen-runs
   (let ((files (model-trace-files)))
-    (ok (= (length *frozen-runs*) (length files)) "one file per frozen run")
-    (loop for (name seed nvars nclauses parameters) in *frozen-runs*
+    (ok (= (length model:*frozen-runs*) (length files)) "one file per frozen run")
+    (loop for (name seed nvars nclauses parameters) in model:*frozen-runs*
           for clauses = (frozen-run-instance seed nvars nclauses)
           for file = (merge-pathnames (format nil "cdcl-~a.itf.json" name) (model-traces-directory))
           for trace = (spec-protocol.itf:read-itf file)
@@ -297,7 +171,7 @@ with TRACE's decisions forced; the steps as TRACE-STEPS gives them."
                                            (spec-protocol.itf:state-value
                                             (first (spec-protocol.itf:trace-states trace)) "clauses"))
                  (format nil "~a: its formula" name))
-             (ok (steps-equal (trace-steps trace) (rerun-frozen trace clauses nvars parameters))
+             (ok (model:steps-equal (model:trace-steps trace) (model:rerun-frozen trace clauses nvars parameters))
                  (format nil "~a: the solver repeats it" name)))
     (let ((actions (remove-duplicates
                     (loop for file in files
@@ -336,3 +210,33 @@ with TRACE's decisions forced; the steps as TRACE-STEPS gives them."
                                    (multiple-value-list (backend-solve traced cnf)))
                             (equal (cdcl-backend-statistics plain) (cdcl-backend-statistics traced)))))
         "the same answers and statistics")))
+
+;;; 0.5.0 (sat-backend-cdcl#9): the public entry points
+(deftest model-public-api
+  (multiple-value-bind (clauses n) (pigeonhole 3 2)
+    (let* ((events (model:traced-run clauses n))
+           (model (model:check-traced-run clauses n events)))
+      (ok (eq :unsat (model:model-answer model)) "check-traced-run: the model, UNSAT")
+      (ok (signals (model:check-traced-run clauses n (append events (list '(:decide 1 9))))
+                   'spec-protocol:spec-action-disabled)
+          "a refused event signals")))
+  (let ((model:*max-model-variables* 4))
+    (ok (signals (model:check-traced-run '((1 2 3 4 5)) 5 '()) 'model:cdcl-model-too-large)
+        "above the limit")
+    (ok (handler-bind ((model:cdcl-model-too-large #'continue))
+          (model:check-traced-run '((1 2 3 4 5)) 5 (model:traced-run '((1 2 3 4 5)) 5)))
+        "CONTINUE replays anyway"))
+  (ok (= (length model:*frozen-runs*) (length (model:frozen-run-files))))
+  (ok (every (lambda (run) (eq :ok (model:replay-frozen-run (first run)))) model:*frozen-runs*)
+      "replay-frozen-run: every frozen run on the model's class")
+  (destructuring-bind (name seed nvars nclauses parameters) (first model:*frozen-runs*)
+    (let ((trace (model:read-frozen-run name)))
+      (ok (model:steps-equal (model:trace-steps trace)
+                             (model:rerun-frozen trace (random-3sat (make-rng seed) nvars nclauses)
+                                                 nvars parameters))
+          "rerun-frozen repeats it")
+      (ok (eq :ok (nth-value 1 (spec-protocol.mbt:replay-trace
+                                (spec-protocol.mbt:make-clos-driver
+                                 'sat-backend-cdcl/spec:cdcl-spec :consts (model:trace-consts trace nvars))
+                                trace)))
+          "trace-consts"))))

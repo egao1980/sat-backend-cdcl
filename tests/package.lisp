@@ -44,6 +44,7 @@
                 #:planted-binary)
   (:import-from #:sat-backend-dpll
                 #:dpll-backend)
+  (:local-nicknames (#:model #:sat-backend-cdcl/model))
   (:export #:run-with-cdcl
            #:performance-baseline))
 

@@ -1,5 +1,5 @@
 (defsystem "sat-backend-cdcl"
-  :version "0.4.0"
+  :version "0.5.0"
   :description "sat-protocol backend: conflict-driven clause learning (watched literals, 1UIP learning, VSIDS, restarts, final-conflict cores, native incremental sessions, DRAT proofs)"
   :author "egao1980"
   :license "MIT"
@@ -23,6 +23,13 @@
   :components ((:file "package")
                (:file "cdcl-spec")))
 
+;;; 0.5.0: check a :TRACE-HOOK run against the model, replay the frozen runs
+;;; (public; was internal to the tests, sat-backend-cdcl#9).
+(defsystem "sat-backend-cdcl/model"
+  :depends-on ("sat-backend-cdcl" "sat-backend-cdcl/spec" "spec-protocol" "json-backend-jzon")
+  :pathname "src"
+  :components ((:file "model")))
+
 ;;; sat-protocol's conformance suite (twice: default and stress parameters;
 ;;; it includes the session checks), CDCL-specific tests, the performance
 ;;; gates and the session benchmark. sat-backend-dpll is the status oracle for
@@ -34,7 +41,7 @@
                ;; the optional drat-trim cross-check runs it
                "process-backend-uiop"
                ;; 0.4.0: the model, its Quint text and the frozen runs
-               "sat-backend-cdcl/spec" "spec-backend-quint" "json-backend-jzon"
+               "sat-backend-cdcl/spec" "sat-backend-cdcl/model" "spec-backend-quint" "json-backend-jzon"
                (:version "rove" "0.11.1"))
   :pathname "tests"
   :serial t
