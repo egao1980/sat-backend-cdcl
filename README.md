@@ -11,10 +11,11 @@ A [sat-protocol](https://github.com/egao1980/sat-protocol) backend: conflict-dri
 - 0.2.0: native incremental sessions (sat-protocol 0.3), one persistent solver per session;
 - 0.3.0: DRAT proofs (sat-protocol 0.4): learnt clauses, deletions and the final clause go to the proof sink;
 - 0.4.0: a trace hook (`:trace-hook`) and a formal model of the search that the tests check traced runs against.
+- 0.5.0: `sat-backend-cdcl/model`, a public way to check a traced run against the model and to replay the frozen runs.
 
 Pure Lisp, no dependencies beyond sat-protocol (0.4.0 from version 0.3.0 on).
 
-**Status:** 0.1.0 (slice L2b-3 of Track L); 0.2.0 (slice L2b-2: native incremental sessions); 0.3.0 (DRAT proofs); **0.4.0** (a Quint model of the search, replayed on traced runs; both [cl-stack#615](https://github.com/egao1980/cl-stack/issues/615)). Brief: [cl-stack/docs/capabilities/logic.md](https://github.com/egao1980/cl-stack/blob/main/docs/capabilities/logic.md#l2b-3--sat-backend-cdcl-010-planned-cl-stack370). Motivation: proving optimality on weighted sequence-labelling / chain selection problems, where chronological DPLL finds good models but cannot prove the optimum ([cl-stack#370](https://github.com/egao1980/cl-stack/issues/370)).
+**Status:** 0.1.0 (slice L2b-3 of Track L); 0.2.0 (slice L2b-2: native incremental sessions); 0.3.0 (DRAT proofs); 0.4.0 (a Quint model of the search, replayed on traced runs; both [cl-stack#615](https://github.com/egao1980/cl-stack/issues/615)); **0.5.0** (public model checks: `sat-backend-cdcl/model`). Brief: [cl-stack/docs/capabilities/logic.md](https://github.com/egao1980/cl-stack/blob/main/docs/capabilities/logic.md#l2b-3--sat-backend-cdcl-010-planned-cl-stack370). Motivation: proving optimality on weighted sequence-labelling / chain selection problems, where chronological DPLL finds good models but cannot prove the optimum ([cl-stack#370](https://github.com/egao1980/cl-stack/issues/370)).
 
 ## Use
 
@@ -58,6 +59,22 @@ The search as a formal model, checked against the solver ([#6](https://github.co
 - `:trace-hook` (a function of `(event &rest args)`, NIL by default) gets the search's events: `(:decide lit level)`, `(:assume lit level)`, `(:propagate lit reason level)`, `(:conflict clause level)`, `(:learn clause lbd)`, `(:backjump level)`, `(:restart)`, `(:forget clause)`, `(:answer :sat|:unsat)`. Without a hook each event site costs one slot test.
 - The tests replay traced runs on the model's class, event by event: each event must be an enabled action, and every invariant must hold after it. Random 3-SAT near the threshold and a pigeonhole run in all nine named configurations. At each decision the solver's own watch lists are checked too: every clause of two or more literals is watched on its literals 0 and 1, and a clause whose false watch has been propagated has a true literal.
 - Six traced runs are frozen as ITF in `tests/fixtures/traces/` (every action occurs, restarts and a reduction included). Each replays on the model (`clos-driver`), and on the solver: the same formula with the run's decisions forced through `:order` / `:phase` must give the same steps. With `quint` on `PATH` the tests also simulate the model and replay the simulations on its class. `(sat-backend-cdcl/tests::freeze-cdcl-spec)` rewrites the golden text and the frozen runs.
+
+### Checking your own runs (0.5.0)
+
+`sat-backend-cdcl/model` ([#9](https://github.com/egao1980/sat-backend-cdcl/issues/9)) has the mapping from hook events to model actions:
+
+```lisp
+(asdf:load-system "sat-backend-cdcl/model")
+(let ((events (sat-backend-cdcl/model:traced-run '((1 2) (-1 2) (-2)) 2)))
+  (sat-backend-cdcl/model:model-answer
+   (sat-backend-cdcl/model:check-traced-run '((1 2) (-1 2) (-2)) 2 events)))
+;; => :UNSAT  (a refused event signals spec-action-disabled, spec-invariant-violation or spec-error)
+```
+
+- `traced-run` (`:parameters`, `:order`, `:phase`, `:hook`), `check-traced-run`, `replay-on-model`, `model-answer`, `model-consts` / `trace-consts` (the `:consts` of `make-clos-driver`).
+- Frozen runs: `*frozen-runs*` (name seed nvars nclauses parameters; the formula is sat-protocol/conformance's `(random-3sat (make-rng seed) nvars nclauses)`), `frozen-run-files`, `read-frozen-run`, `replay-frozen-run`, `rerun-frozen` with `trace-steps` / `steps-equal`.
+- Size: the model checks by brute force over assignments, about 2^n per step. Replaying PHP(5,4) (20 variables) used up a 1 GB heap. Above `*max-model-variables*` (16) `check-traced-run` signals `cdcl-model-too-large` (`continue` replays anyway).
 - TLC, exhaustive (TLC 2.19 on `quint compile --target tlaplus` of `CdclTest`): 3 variables, the seven formulas of the instance (SAT and UNSAT, units, the empty clause, all eight width-3 clauses), at most 4 learnt clauses: 186,969 distinct states, depth 44, every invariant holds (7 s). A variant that backjumps to level 0 breaks `learned-unit-after-backjump` at once.
 
 ## Tests
