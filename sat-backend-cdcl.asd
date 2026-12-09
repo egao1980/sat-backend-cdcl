@@ -1,7 +1,7 @@
 (defsystem "sat-backend-cdcl"
   :version "0.5.0"
   :description "sat-protocol backend: conflict-driven clause learning (watched literals, 1UIP learning, VSIDS, restarts, final-conflict cores, native incremental sessions, DRAT proofs)"
-  :author "egao1980"
+  :author "Nikolai Matiushev"
   :license "MIT"
   :depends-on ((:version "sat-protocol" "0.4.0"))
   :serial t
