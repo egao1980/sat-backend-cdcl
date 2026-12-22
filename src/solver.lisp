@@ -89,6 +89,9 @@
   (saved (%empty (signed-byte 8)) :type %bytevec)   ; saved phase: 1, -1, 0 none
   (act (%empty double-float) :type %dblvec)         ; EVSIDS activity
   (heap-index (%empty fixnum) :type %fixvec)        ; position in HEAP, or -1
+  ;; Sessions only: clauses per variable and the "no live clause" mark.
+  (var-live (%empty fixnum) :type %fixvec)
+  (lit-clauses nil :type (or null simple-vector))
   (in-input (%empty (signed-byte 8)) :type %bytevec) ; 1: occurs in an input clause
   (seen (%empty (signed-byte 8)) :type %bytevec)    ; analysis marks, 0 outside them
   (cand (%empty fixnum) :type %fixvec)              ; ORDER candidates: STAMP marks
@@ -113,6 +116,7 @@
   (clause-act (%empty double-float) :type %dblvec)  ; learnt-clause activity
   (clause-lock (%empty fixnum) :type %fixvec)       ; reduction: STAMP marks of reasons
   (clause-deleted (%empty (signed-byte 8)) :type %bytevec)
+  (clause-sat0 (%empty (signed-byte 8)) :type %bytevec)
   (learnts (%empty fixnum) :type %fixvec)           ; the learnt database, oldest first
   (nlearnts 0 :type fixnum)
   (inputs #() :type simple-vector)                  ; ordinal k -> the k-th input clause
@@ -222,6 +226,7 @@ arguments (%BEGIN-CALL)."
           (s-clause-act s) (%dblvec capacity)
           (s-clause-lock s) (%fixvec capacity)
           (s-clause-deleted s) (%bytevec capacity)
+          (s-clause-sat0 s) (%bytevec capacity)
           (s-learnts s) (%fixvec 64)
           (s-inputs s) (make-array m :initial-element empty)
           (s-sat-lit s) (%fixvec m)
@@ -316,7 +321,8 @@ Returns S."
             (s-clause-lbd s) (grow (s-clause-lbd s) 'fixnum)
             (s-clause-act s) (grow (s-clause-act s) 'double-float)
             (s-clause-lock s) (grow (s-clause-lock s) 'fixnum)
-            (s-clause-deleted s) (grow (s-clause-deleted s) '(signed-byte 8))))))
+            (s-clause-deleted s) (grow (s-clause-deleted s) '(signed-byte 8))
+            (s-clause-sat0 s) (grow (s-clause-sat0 s) '(signed-byte 8))))))
 
 (defun %add-clause (s literals lbd)
   "Store LITERALS (a fresh %FIXVEC) under the next id, with LBD; return the id."
@@ -328,7 +334,51 @@ Returns S."
           (aref (s-clause-lbd s) id) lbd
           (aref (s-clause-act s) id) 0d0
           (s-nclauses s) (1+ id))
+    (when (s-lit-clauses s)
+      (let ((lval (s-lval s)) (level (s-level s)))
+        (if (loop for i from 0 below (length literals)
+                  for l = (aref literals i)
+                  thereis (and (= 1 (aref lval l))
+                               (zerop (aref level (ash l -1)))))
+            (setf (aref (s-clause-sat0 s) id) 1)
+            (let ((lit-clauses (s-lit-clauses s))
+                  (live (s-var-live s)))
+              (loop for i from 0 below (length literals)
+                    for l = (aref literals i)
+                    for v = (ash l -1)
+                    do (incf (aref live v))
+                       (push id (svref lit-clauses l)))))))
     id))
+
+(defun %note-level0-true (s literal)
+  "Session bookkeeping: LITERAL just became true at level 0. Mark every clause
+that contains it and is not yet marked satisfied for good, and remove each of
+its variables from the live count (a variable whose count reaches 0 occurs
+only in clauses true for good and needs no decision)."
+  (when (s-lit-clauses s)
+    (let ((clauses (s-clauses s)) (sat0 (s-clause-sat0 s))
+          (deleted (s-clause-deleted s)) (live (s-var-live s)))
+      (dolist (id (svref (s-lit-clauses s) literal))
+        (declare (type fixnum id))
+        (when (and (zerop (aref deleted id)) (zerop (aref sat0 id)))
+          (setf (aref sat0 id) 1)
+          (let ((c (svref clauses id)))
+            (declare (type %fixvec c))
+            (loop for i from 0 below (length c)
+                  for v = (ash (aref c i) -1)
+                  do (decf (aref live v)))))))))
+
+(defun %drop-clause-live (s id)
+  "Session bookkeeping: clause ID is being deleted, so remove its variables
+from the live count when it was still active."
+  (when (and (s-lit-clauses s) (zerop (aref (s-clause-sat0 s) id)))
+    (setf (aref (s-clause-sat0 s) id) 1)
+    (let ((live (s-var-live s))
+          (c (svref (s-clauses s) id)))
+      (declare (type %fixvec c))
+      (loop for i from 0 below (length c)
+            for v = (ash (aref c i) -1)
+            do (decf (aref live v))))))
 
 (defun %watch (s literal entry blocker)
   "Append the watch (ENTRY, BLOCKER) to WATCHES[LITERAL], growing it when full."
@@ -452,6 +502,8 @@ Returns S."
           (aref (s-reason s) v) reason
           (aref (s-trail s) size) literal
           (s-trail-size s) (1+ size))
+    (when (and (zerop (s-dl s)) (s-lit-clauses s))
+      (%note-level0-true s literal))
     nil))
 
 (defun %new-level (s)
@@ -633,6 +685,11 @@ variable. Returns S."
                 (s-saved s) (grow-byte (s-saved s) nvars)
                 (s-act s) (grow-double (s-act s) nvars)
                 (s-heap-index s) (grow-fix (s-heap-index s) nvars -1)
+                (s-var-live s) (grow-fix (s-var-live s) nvars)
+                (s-lit-clauses s) (let ((grown (make-array nlits :initial-element nil)))
+                                    (when (s-lit-clauses s)
+                                      (replace grown (s-lit-clauses s)))
+                                    grown)
                 (s-in-input s) (grow-byte (s-in-input s) nvars)
                 (s-seen s) (grow-byte (s-seen s) nvars)
                 (s-cand s) (grow-fix (s-cand s) nvars)
