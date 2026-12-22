@@ -230,7 +230,9 @@ the fixpoint. Conses only when a watch list grows (%WATCH)."
                           (aref reason v) ,id
                           (aref trail tsize) ,literal)
                     (incf tsize)
-                    (incf props))))
+                    (incf props)
+                    (when (and (zerop dl) (s-lit-clauses s))
+                      (%note-level0-true s ,literal)))))
       (loop while (and (< qhead tsize) (minusp confl))
             do (let* ((fl (logxor (aref trail qhead) 1)) ; the literal that became false
                       (ws (svref watches fl))
@@ -242,7 +244,7 @@ the fixpoint. Conses only when a watch list grows (%WATCH)."
                  (macrolet ((keep (entry blocker)
                               `(progn (setf (aref ws j) ,entry
                                             (aref ws (1+ j)) ,blocker)
-                                      (incf j 2))))
+                                 (incf j 2))))
                    (loop while (< i end)
                          do (let ((entry (aref ws i))
                                   (blocker (aref ws (1+ i))))
@@ -257,7 +259,7 @@ the fixpoint. Conses only when a watch list grows (%WATCH)."
                                  (if (zerop (aref lval blocker))
                                      (imply blocker (lognot entry))
                                      (progn (setf confl (lognot entry))
-                                            (return))))
+                                       (return))))
                                 (t
                                  (let* ((c (svref clauses entry))
                                         (len (length c)))
@@ -287,7 +289,7 @@ the fixpoint. Conses only when a watch list grows (%WATCH)."
                                                  (if (zerop (aref lval first))
                                                      (imply first entry)
                                                      (progn (setf confl entry)
-                                                            (return)))))))))))))
+                                                       (return)))))))))))))
                    ;; After a conflict, keep the watches not visited.
                    (loop while (< i end)
                          do (setf (aref ws j) (aref ws i)
@@ -559,6 +561,7 @@ LBD, then lower activity, then older (a lower id): a total order."
             (proof-delete proof (map 'list #'%int (the %fixvec (svref clauses id)))))
           (when (s-trace s)
             (%trace s :forget (%clause-literals s id)))
+          (%drop-clause-live s id)
           (setf (aref deleted id) 1
                 (svref clauses id) empty)))
       (incf (s-reductions s))
@@ -809,14 +812,17 @@ return its choice, or signal SAT-ERROR when it is not one of them."
 
 (defun %heap-choice (s)
   "Step 4d without ORDER: the unassigned input variable of greatest activity,
-ties to the lower index."
+ties to the lower index. In a session, a variable whose live-clause count is 0
+(it occurs only in clauses true at level 0, retired minimisation auxiliaries)
+is dropped from the heap instead of being decided."
   (declare (type %solver s))
-  (let ((lval (s-lval s)))
+  (let ((lval (s-lval s)) (vc (s-lit-clauses s)) (live (s-var-live s)))
     (loop
       (assert (plusp (s-heap-size s)) () "CDCL: no unassigned variable to decide")
       (let ((v (%heap-pop s)))
-        (when (zerop (aref lval (* 2 v)))
-          (return v))))))
+        (cond ((not (zerop (aref lval (* 2 v))))) ; assigned: lazily dropped
+              ((and vc (<= (aref live v) 0)))     ; satisfied for good only
+              (t (return v)))))))
 
 (defun %budget-wait (s count)
   "BUDGET: while COUNT (the call's decisions or learnt clauses so far) has

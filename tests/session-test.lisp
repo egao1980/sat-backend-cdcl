@@ -74,6 +74,28 @@ S = p*h + SELECTOR-OFFSET + 1. Returns (values clauses s)."
         (backend-final-conflict b (clauses->cnf (append php (list (list s (- s 1)))) s) (list s))
         (ok (> (stats b :conflicts) 100) "a from-scratch call refutes it all over again")))))
 
+(deftest session-minimize-retires-auxiliaries-from-the-heap
+  "After session-minimize, retired guarded auxiliaries are satisfied for good
+   at level 0 and must not be decided by later session-solve calls."
+  (let ((b (cdcl))
+        (objective (loop for i from 1 to 100 collect (cons 1 i)))
+        (clauses (loop for i from 1 below 100 collect (list i (1+ i)))))
+    (with-sat-session (s :backend b)
+      (session-add-variables s 100)
+      (session-add-clauses s clauses)
+      (session-solve s)
+      (let ((base-decisions (stats b :decisions)))
+        (dotimes (k 10)
+          (multiple-value-bind (model cost optimal-p) (session-minimize s objective)
+            (ok (and model (= cost 50) optimal-p) (format nil "minimize ~D: cost ~S" k cost))))
+        (ok (> (session-variable-count s) 20000) "the minimises added many auxiliaries")
+        (multiple-value-bind (model sat) (session-solve s)
+          (ok sat "still satisfiable")
+          (ok (model-satisfies-p model clauses) "the model satisfies the original clauses")
+          (ok (< (stats b :decisions) (* 4 base-decisions))
+              (format nil "~D decisions after 10 minimises (base ~D)"
+                      (stats b :decisions) base-decisions)))))))
+
 (deftest session-statistics-per-call
   (multiple-value-bind (php s) (guarded-php 6 5 0)
     (let ((b (cdcl)))
