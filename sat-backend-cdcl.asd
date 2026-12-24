@@ -42,7 +42,8 @@
                "process-backend-uiop"
                ;; 0.4.0: the model, its Quint text and the frozen runs
                "sat-backend-cdcl/spec" "sat-backend-cdcl/model" "spec-backend-quint" "json-backend-jzon"
-               (:version "rove" "0.11.1"))
+               (:version "rove" "0.15.1")
+               (:version "rove-fixtures" "0.1.2"))
   :pathname "tests"
   :serial t
   :components ((:file "package")
